@@ -84,6 +84,13 @@ def check_menu(text, args):
         raise ValueError("unsafe or unexpected boot menu")
 
 
+def diagnostics_linked(kernel):
+    # clang -O2 can scalarize every character of a short formatting literal.
+    # Require all three diagnostic globals in this unstripped XNU build instead.
+    return all(b"_native_aks_" + field + b"\0" in kernel
+               for field in (b"load_phase", b"read_errno", b"load_rc"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare", type=Path, help="partition report")
@@ -107,7 +114,7 @@ def main():
         digest = hashlib.sha256(read("Payloads/scratch-data.img")).hexdigest()
         if digest != hashlib.sha256((opts.verify / "runtime/data.dbr").read_bytes()).hexdigest():
             raise ValueError("unexpected seed")
-        if b"bag_phase=" not in read("Payloads/kernel.macho"):
+        if not diagnostics_linked(read("Payloads/kernel.macho")):
             raise ValueError("missing AKS load diagnostics")
         print("Checked FAT kernel, boot menu and original seed")
 

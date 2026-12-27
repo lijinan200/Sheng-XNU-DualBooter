@@ -48,6 +48,12 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(spec["kernel_args"], ARGS + ["cam=1"])
         diag.check_menu(MENU, spec["kernel_args"])
 
+    def test_optimized_diagnostics(self):
+        symbols = b"_native_aks_load_phase\0_native_aks_read_errno\0_native_aks_load_rc\0"
+        self.assertTrue(diag.diagnostics_linked(symbols))
+        self.assertFalse(diag.diagnostics_linked(symbols[:-1]))
+        self.assertFalse(diag.diagnostics_linked(b"bag_phase= read_errno= load_rc="))
+
     def test_wrong_profile(self):
         for value in ("data-reset=1", "passcode-reset=1", "aks-data-identity=2",
                       "cam=0", "data-persist=0", "x" * 1001):

@@ -14,7 +14,7 @@ macOS 27.3, 16K, 12GB RAM, with an existing 96 GiB unixnu partition and a
   public. The matching private identity must stay local and out of Git.
 - Before any device trial, verify the actual image against the known working
   dual-boot image: geometry, stock kernel, DTB, selector, embedded seed,
-  effective menu and arguments. Inspect the kernel for the telemetry labels.
+  effective menu and arguments. Inspect the kernel for the telemetry symbols.
   Do not use an image from the first-install branch.
 
 Read the first line of `sysctl -n kern.unixnu_aks_diag` after a temporary boot.
