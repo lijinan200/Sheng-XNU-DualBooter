@@ -112,31 +112,6 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
     return "".join(out)
 
 
-def patch_macos_kernel_args(text: str) -> str:
-    """Append data-reset=1 to the macOS payload XNU arguments (one-time Data init)."""
-    target = '["os_overrides"."macos-27.3-26C5035r"."payload"]'
-    lines = text.splitlines(keepends=True)
-    section = None
-    changed = 0
-    for index, raw in enumerate(lines):
-        stripped = raw.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped
-            continue
-        if section == target and stripped.startswith('"kernel_args"'):
-            if "data-reset=" in raw:
-                changed += 1
-                continue
-            close = raw.rstrip()
-            if not close.endswith("]"):
-                raise PatchError("macOS kernel_args line does not end with ]")
-            lines[index] = close[:-1].rstrip() + ', "data-reset=1"]' + ("\n" if raw.endswith("\n") else "")
-            changed += 1
-    if changed != 1:
-        raise PatchError(f"macOS payload kernel_args: expected exactly one line, found {changed}")
-    return "".join(lines)
-
-
 def patch_root_layout_text(text: str) -> str:
     old = 'static const char wanted[] = "userdata";'
     new = 'static const char wanted[] = "unixnu";'
@@ -189,7 +164,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         geometry["unixnu_last_lba"],
         data_gib,
     )
-    board_text = patch_macos_kernel_args(board_text)
     root_text = patch_root_layout_text(root_layout_path.read_text())
 
     # Validate the patched TOML before writing either file.

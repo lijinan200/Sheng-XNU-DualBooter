@@ -1,0 +1,107 @@
+--- a/package/KeyStoreProbe.cpp
++++ b/package/KeyStoreProbe.cpp
+@@ -40,6 +40,8 @@
+ // aks=1: the owned AppleKeyStore answers the state queries (no passcode, nothing locked); counters feed the diagnostic
+ // page's extension rows (slots 0-1) and kern.unixnu_aks_diag (AksDiagExport.h).
+ extern char boot_progress_ext[8][48];
++// Load telemetry only. No handles, authentication inputs, or slot contents.
++volatile uint32_t native_aks_load_phase, native_aks_read_errno, native_aks_load_rc;
+ volatile uint32_t native_aks_opens, native_aks_calls;
+ volatile uint32_t native_aks_user_calls, native_aks_overflow_calls, native_aks_last_overflow_sel;
+ volatile uint32_t native_aks_sel_count[SHENG_AKS_DIAG_SELECTORS];
+@@ -204,18 +206,24 @@
+     uint32_t expected = 0;
+     if (!__atomic_compare_exchange_n(&gKeybagLoaded, &expected, 1u, false,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
++    __atomic_store_n(&native_aks_load_phase, 1u, __ATOMIC_RELEASE); // started
+     // Allocate the 8 KiB dual-slot buffer off the kernel stack.
+     constexpr size_t kDual = unixnu::aks_keybag::kDualSlotBytes;
+     uint8_t *buf = static_cast<uint8_t *>(IOMallocData(kDual));
+     if (!buf) {
++        __atomic_store_n(&native_aks_load_phase, 2u, __ATOMIC_RELEASE); // allocation failed
+         __atomic_store_n(&gKeybagLoaded, 0u, __ATOMIC_RELEASE);
+         return;
+     }
+     memset(buf, 0, kDual);
+     int err = unixnu::aks_keybag_file::loadDualSlots(native_owner_data_device, buf);
++    __atomic_store_n(&native_aks_read_errno, (uint32_t)err, __ATOMIC_RELAXED);
+     if (err == 0 || err == ENOENT) {
+-        (void)native_aks_keybag_load_slots(buf, buf + unixnu::aks_keybag::kSlotSize);
++        const int32_t rc = native_aks_keybag_load_slots(buf, buf + unixnu::aks_keybag::kSlotSize);
++        __atomic_store_n(&native_aks_load_rc, (uint32_t)rc, __ATOMIC_RELAXED);
++        __atomic_store_n(&native_aks_load_phase, 4u, __ATOMIC_RELEASE); // loader returned
+     } else {
++        __atomic_store_n(&native_aks_load_phase, 3u, __ATOMIC_RELEASE); // file error
+         // Any non-ENOENT error (e.g. bad permissions/device/read failure) leaves keybag uninitialized/closed.
+         __atomic_store_n(&gKeybagLoaded, 2u, __ATOMIC_RELEASE);
+     }
+--- a/package/BootDiagExport.c
++++ b/package/BootDiagExport.c
+@@ -186,6 +186,9 @@
+ extern int native_aks_per_user_not_found(void) __attribute__((weak_import));
+ extern volatile uint32_t native_keyevents_stage __attribute__((weak_import));
+ extern volatile uint32_t native_keyevents_refused_opens __attribute__((weak_import));
++extern volatile uint32_t native_aks_load_phase __attribute__((weak_import));
++extern volatile uint32_t native_aks_read_errno __attribute__((weak_import));
++extern volatile uint32_t native_aks_load_rc __attribute__((weak_import));
+ extern volatile uint32_t native_aks_opens __attribute__((weak_import));
+ extern volatile uint32_t native_aks_calls __attribute__((weak_import));
+ extern volatile uint32_t native_aks_user_calls __attribute__((weak_import));
+@@ -208,6 +211,11 @@
+     diag->stage = SHENG_FAIRPLAY_LOAD(native_keyevents_stage);
+     diag->lock_state = &native_aks_lock_state ? native_aks_lock_state() : 0u;
+     diag->per_user_not_found = &native_aks_per_user_not_found ? (uint32_t)(native_aks_per_user_not_found() > 0) : 0u;
++    if (&native_aks_load_phase) {
++      diag->load_phase = __atomic_load_n(&native_aks_load_phase, __ATOMIC_ACQUIRE);
++      if (diag->load_phase >= 3u) diag->read_errno = SHENG_FAIRPLAY_LOAD(native_aks_read_errno);
++      if (diag->load_phase == 4u) diag->load_rc = SHENG_FAIRPLAY_LOAD(native_aks_load_rc);
++    }
+     diag->opens = SHENG_FAIRPLAY_LOAD(native_aks_opens);
+     diag->refused_opens = SHENG_FAIRPLAY_LOAD(native_keyevents_refused_opens);
+     diag->calls = SHENG_FAIRPLAY_LOAD(native_aks_calls);
+--- a/package/AksDiagExport.h
++++ b/package/AksDiagExport.h
+@@ -26,6 +26,7 @@
+ struct sheng_aks_diag {
+     uint32_t enabled;
+     uint32_t stage;
++    uint32_t load_phase, read_errno, load_rc;
+     uint32_t lock_state;
+     uint32_t per_user_not_found;
+     uint32_t opens;
+@@ -130,6 +131,18 @@
+     sheng_aks_diag_putu(out, limit, &at, d->overflow_calls);
+     sheng_aks_diag_puts(out, limit, &at, " last_overflow_sel=");
+     sheng_aks_diag_putx(out, limit, &at, d->last_overflow_sel);
++    if (d->load_phase) {
++        sheng_aks_diag_puts(out, limit, &at, " bag_phase=");
++        sheng_aks_diag_putu(out, limit, &at, d->load_phase);
++        if (d->load_phase >= 3u) {
++            sheng_aks_diag_puts(out, limit, &at, " read_errno=");
++            sheng_aks_diag_putu(out, limit, &at, d->read_errno);
++        }
++        if (d->load_phase == 4u) {
++            sheng_aks_diag_puts(out, limit, &at, " load_rc=");
++            sheng_aks_diag_putx(out, limit, &at, d->load_rc);
++        }
++    }
+     sheng_aks_diag_puts(out, limit, &at, "\nselectors:");
+
+     unsigned any_sel = 0;
+--- a/scripts/check-aks-diag-export-host.py
++++ b/scripts/check-aks-diag-export-host.py
+@@ -97,6 +97,14 @@
+         "recent: 1:pid=312:sel=0:in=none:rc=0x0 2:pid=418:sel=17:in=-3:rc=0x0 3:pid=418:sel=17:in=-501:rc=0xe00002f0\n";
+     assert(n == strlen(sample_expected));
+     assert(strcmp(out, sample_expected) == 0);
++    struct sheng_aks_diag load = sample;
++    load.load_phase = 3; load.read_errno = 5;
++    sheng_aks_diag_text(&load, out, sizeof(out));
++    assert(strstr(out, " bag_phase=3 read_errno=5") && !strstr(out, " load_rc="));
++    load.load_phase = 4; load.read_errno = 0; load.load_rc = 0xe00002e2u;
++    sheng_aks_diag_text(&load, out, sizeof(out));
++    assert(strstr(out, " bag_phase=4 read_errno=0 load_rc=0xe00002e2"));
++    sheng_aks_diag_text(&sample, out, sizeof(out));
+
+     /* Worst-case full table (all 256 selectors + wrapped 32-entry ring with INT32_MIN) fits in SHENG_AKS_DIAG_TEXT. */
+     struct sheng_aks_diag busy;
