@@ -114,7 +114,11 @@ def main():
         digest = hashlib.sha256(read("Payloads/scratch-data.img")).hexdigest()
         if digest != hashlib.sha256((opts.verify / "runtime/data.dbr").read_bytes()).hexdigest():
             raise ValueError("unexpected seed")
-        if not diagnostics_linked(read("Payloads/kernel.macho")):
+        kernel = read("Payloads/kernel.macho")
+        # MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E (ignore ABI flags).
+        if kernel[:8] != bytes.fromhex("cffaedfe0c000001") or kernel[8:11] != b"\x02\x00\x00":
+            raise ValueError("expected a thin arm64e kernel, independent of host CPU")
+        if not diagnostics_linked(kernel):
             raise ValueError("missing AKS load diagnostics")
         print("Checked FAT kernel, boot menu and original seed")
 

@@ -3,6 +3,11 @@ name: package-dualboot
 on:
   workflow_dispatch:
     inputs:
+      mac_host:
+        description: Build host only; always target arm64e
+        type: choice
+        options: ["macos-26", "macos-26-intel"]
+        default: "macos-26"
       os:
         description: Existing OS
         type: choice
@@ -61,7 +66,7 @@ jobs:
           python3 -m unittest discover -s tests -v
 
   package:
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -72,6 +77,7 @@ jobs:
           PROFILE: ${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}-${{ inputs.macos_partition_gib }}-${{ inputs.data_size_gib }}-${{ inputs.init_data }}
         run: |
           test "$PROFILE" = macos-16k-12gb-96-76-false
+          uname -m
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
