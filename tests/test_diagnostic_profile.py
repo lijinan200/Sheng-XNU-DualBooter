@@ -50,8 +50,13 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_optimized_diagnostics(self):
         symbols = b"_native_aks_load_phase\0_native_aks_read_errno\0_native_aks_load_rc\0"
-        self.assertTrue(diag.diagnostics_linked(symbols))
-        self.assertFalse(diag.diagnostics_linked(symbols[:-1]))
+        unlock = b"shengMacUnlockInputV1"
+        verify = b"shengMacVerifyInputV1"
+        self.assertTrue(diag.diagnostics_linked(symbols + unlock + verify))
+        self.assertFalse(diag.diagnostics_linked(symbols))
+        self.assertFalse(diag.diagnostics_linked(symbols + unlock))
+        self.assertFalse(diag.diagnostics_linked(symbols + verify))
+        self.assertFalse(diag.diagnostics_linked(symbols[:-1] + unlock + verify))
         self.assertFalse(diag.diagnostics_linked(b"bag_phase= read_errno= load_rc="))
 
     def test_wrong_profile(self):

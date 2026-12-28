@@ -66,6 +66,7 @@ jobs:
           python3 -m unittest discover -s tests -v
 
   package:
+    needs: checks
     runs-on: ${{ inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 120
     env:
@@ -131,6 +132,19 @@ jobs:
           python3 tools/diagnostic_profile.py --prepare "$RUNNER_TEMP/unixnu-patch.json"
           git -C UniXNU rev-parse HEAD:drivers/AppleKeyStoreState
           git -C UniXNU/drivers/AppleKeyStoreState rev-parse HEAD
+      - name: Patch only the tested AppleKeyStoreState macOS inputs
+        run: |
+          aks=UniXNU/drivers/AppleKeyStoreState
+          pin=2051df32d057e101848fee7ed94020df1ddce129
+          test "$(git -C UniXNU rev-parse HEAD:drivers/AppleKeyStoreState)" = "$pin"
+          test "$(git -C "$aks" rev-parse HEAD)" = "$pin"
+          test -z "$(git -C "$aks" status --porcelain)"
+          git -C "$aks" apply --check "$GITHUB_WORKSPACE/patches/aks-macos-input-v1.patch"
+          git -C "$aks" apply "$GITHUB_WORKSPACE/patches/aks-macos-input-v1.patch"
+          cd "$aks"
+          test "$(git diff --name-only)" = "$(printf 'NativeKeyStoreEvents.cpp\ntest_keybag_crypto.py')"
+          echo 'ccca7d8b78c6b286d97e494c9dacbd097f46e9fedd110f35981f883495775aee  NativeKeyStoreEvents.cpp' | shasum -a 256 -c -
+          echo '32382132a381b690c9d99a1d6ad1328d8fc3727afd5b54365f4fa8c7d6682a60  NativeKeyStoreKeybag.h' | shasum -a 256 -c -
       - name: Derive original cache key
         id: seed-key
         env:
@@ -184,6 +198,12 @@ jobs:
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Test the macOS input ABI on synthetic v1 slots
+        working-directory: UniXNU/drivers/AppleKeyStoreState
+        run: |
+          python3 test_closed_boundary.py
+          python3 test_keybag_crypto.py
 
       - name: tools
         timeout-minutes: 20
@@ -243,6 +263,7 @@ jobs:
 
       - name: Read back payload and verify seed did not change
         run: |
+          (cd UniXNU/drivers/AppleKeyStoreState && echo 'ccca7d8b78c6b286d97e494c9dacbd097f46e9fedd110f35981f883495775aee  NativeKeyStoreEvents.cpp' | shasum -a 256 -c -)
           (cd "$WORK_DIR/runtime" && shasum -a 256 -c "$RUNNER_TEMP/check-seed.sha256")
           python3 tools/diagnostic_profile.py --verify "$WORK_DIR"
 

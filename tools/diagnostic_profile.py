@@ -87,8 +87,11 @@ def check_menu(text, args):
 def diagnostics_linked(kernel):
     # clang -O2 can scalarize every character of a short formatting literal.
     # Require all three diagnostic globals in this unstripped XNU build instead.
-    return all(b"_native_aks_" + field + b"\0" in kernel
-               for field in (b"load_phase", b"read_errno", b"load_rc"))
+    probes = all(b"_native_aks_" + field + b"\0" in kernel
+                 for field in (b"load_phase", b"read_errno", b"load_rc"))
+    # An older diagnostic kernel contains the probes but neither input helper.
+    return probes and all(name in kernel for name in
+                          (b"shengMacUnlockInputV1", b"shengMacVerifyInputV1"))
 
 
 def main():
@@ -119,8 +122,8 @@ def main():
         if kernel[:8] != bytes.fromhex("cffaedfe0c000001") or kernel[8:11] != b"\x02\x00\x00":
             raise ValueError("expected a thin arm64e kernel, independent of host CPU")
         if not diagnostics_linked(kernel):
-            raise ValueError("missing AKS load diagnostics")
-        print("Checked FAT kernel, boot menu and original seed")
+            raise ValueError("missing AKS load diagnostics or macOS v1 input helpers")
+        print("Checked FAT kernel, both AKS input helpers, boot menu and original seed")
 
 
 if __name__ == "__main__":

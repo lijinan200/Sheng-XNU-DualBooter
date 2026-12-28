@@ -1,0 +1,214 @@
+--- a/NativeKeyStoreEvents.cpp
++++ b/NativeKeyStoreEvents.cpp
+@@ -197,6 +197,53 @@
+     return bag < -3 && bag != kSystemKeychainHandle;
+ }
+
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++// macOS 27.3 input ABI only. Keep the v1 engine, user routing, failure accounting
++// and persistence intact. No credential material or derivatives in diagnostics.
++// Keep these helpers out-of-line to verify both paths in the unstripped kernel.
++__attribute__((noinline)) IOReturn shengMacUnlockInputV1(
++    const IOExternalMethodArguments *args, uint8_t (&buf)[kMaxPasscodeBytes],
++    const uint8_t *&pass, size_t &len) {
++    if ((args->scalarInputCount && !args->scalarInput) || (len && !pass) || len > sizeof buf)
++        return kIOReturnBadArgument;
++    if (args->scalarInputCount <= 1) return kIOReturnSuccess; // existing inline input or status query
++    if (args->scalarInputCount != 3 && args->scalarInputCount != 4) return kIOReturnBadArgument;
++    const uint64_t *in = args->scalarInput;
++    if (args->scalarInputCount == 4 && in[3]) return kAksUnsupported; // opaque ACM handle
++    if (!in[1] && !in[2]) return kIOReturnSuccess;
++    if (len || !in[1] || !in[2] || in[2] > sizeof buf) return kIOReturnBadArgument;
++    len = static_cast<size_t>(in[2]);
++    if (native_aks_keybag_copyin(in[1], buf, len) != 0) return kIOReturnBadArgument;
++    pass = buf;
++    return kIOReturnSuccess;
++}
++
++// _aks_pack_data: LE32 count, then count * (LE32 size, bytes, alignment to 4).
++// Accept only one password and an optional context. Check the entire envelope
++// before verifying. Never retry another interpretation on a mismatch.
++__attribute__((noinline)) IOReturn shengMacVerifyInputV1(
++    const uint8_t *packed, size_t size, bool withContext, size_t &len) {
++    if (size < 8 || size > kMaxPackedVerifyBytes) return kIOReturnBadArgument;
++    const uint32_t count = unixnu::aks_crypto::loadLe32(packed);
++    if (count != 1 && count != 2) return kIOReturnBadArgument;
++    size_t pos = 4, contextBytes = 0;
++    for (uint32_t i = 0; i < count; ++i) {
++        if (size - pos < 4) return kIOReturnBadArgument;
++        const size_t bytes = unixnu::aks_crypto::loadLe32(packed + pos);
++        pos += 4;
++        if (bytes > size - pos) return kIOReturnBadArgument;
++        const size_t padded = (bytes + 3u) & ~size_t(3);
++        if (padded > size - pos) return kIOReturnBadArgument;
++        if (i == 0) len = bytes;
++        else contextBytes = bytes;
++        pos += padded;
++    }
++    if (pos != size || !len || len > kMaxPasscodeBytes) return kIOReturnBadArgument;
++    if (withContext && !contextBytes) return kAksUnsupported;
++    return kIOReturnSuccess;
++}
++#endif
++
+ // The same identity gives the same key at every boot, or existing keychain items could not be opened again.
+ bool deviceKey(uint8_t key[32]) {
+     static uint8_t cached[32];
+@@ -698,7 +745,15 @@
+                 KeybagSnapshot snap = snapshotKeybag();
+                 if (snap.initialized && snap.hasPasscode) {
+                     const uint8_t *pass = static_cast<const uint8_t *>(args->structureInput);
+-                    const size_t passLen = args->structureInputSize;
++                    size_t passLen = args->structureInputSize;
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                    uint8_t scalarBuf[kMaxPasscodeBytes] = {};
++                    rc = shengMacUnlockInputV1(args, scalarBuf, pass, passLen);
++                    if (rc != kIOReturnSuccess) {
++                        unixnu::aks_crypto::wipeMemory(scalarBuf, sizeof scalarBuf);
++                        break;
++                    }
++#endif
+                     if (!pass || passLen == 0u) {
+                         KeybagLockGuard guard;
+                         rc = gKeybag.isLocked() ? kAksNotPermitted : kIOReturnSuccess;
+@@ -706,8 +761,12 @@
+                     }
+                     auto cb = makeKeybagCallbacks();
+                     unixnu::aks_keybag::PreparedKey prep;
+-                    if (!unixnu::aks_keybag::KeybagEngine::derivePasscodeKey(
+-                            cb, pass, passLen, snap.salt, snap.kdf, prep)) {
++                    const bool derived = unixnu::aks_keybag::KeybagEngine::derivePasscodeKey(
++                            cb, pass, passLen, snap.salt, snap.kdf, prep);
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                    unixnu::aks_crypto::wipeMemory(scalarBuf, sizeof scalarBuf);
++#endif
++                    if (!derived) {
+                         rc = kIOReturnBadArgument;
+                         break;
+                     }
+@@ -899,7 +958,17 @@
+                 rc = kIOReturnBadArgument;
+                 break;
+             }
+-            // Item 0 format: little-endian u32 length followed by payload bytes padded to 4 bytes.
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++            size_t passLen = 0;
++            rc = shengMacVerifyInputV1(packed, static_cast<size_t>(packedLen), args->scalarInput[4] != 0, passLen);
++            if (rc != kIOReturnSuccess) {
++                unixnu::aks_crypto::wipeMemory(packed, sizeof packed);
++                break;
++            }
++            constexpr size_t passOffset = 8;
++#else
++            // Preserve the other platforms' original single-item layout.
++            constexpr size_t passOffset = 4;
+             const uint32_t passLen = static_cast<uint32_t>(packed[0]) |
+                                      (static_cast<uint32_t>(packed[1]) << 8) |
+                                      (static_cast<uint32_t>(packed[2]) << 16) |
+@@ -910,10 +979,11 @@
+                 rc = kIOReturnBadArgument;
+                 break;
+             }
++#endif
+             auto cb = makeKeybagCallbacks();
+             unixnu::aks_keybag::PreparedKey prep;
+             const bool derived = unixnu::aks_keybag::KeybagEngine::derivePasscodeKey(
+-                cb, packed + 4, passLen, snap.salt, snap.kdf, prep);
++                cb, packed + passOffset, passLen, snap.salt, snap.kdf, prep);
+             unixnu::aks_crypto::wipeMemory(packed, sizeof packed);
+             if (!derived) {
+                 rc = kIOReturnBadArgument;
+--- a/test_keybag_crypto.py
++++ b/test_keybag_crypto.py
+@@ -526,7 +526,9 @@
+
+ static size_t packVerifyItem(uint8_t *out, const void *item0, uint32_t len0,
+                              const void *item1 = nullptr, uint32_t len1 = 0) {
+-    size_t pos = 0;
++    // macOS _aks_pack_data: item count, then two length-delimited aligned items.
++    out[0] = 2; out[1] = out[2] = out[3] = 0;
++    size_t pos = 4;
+     auto putItem = [&](const void *p, uint32_t l) {
+         out[pos++] = static_cast<uint8_t>(l & 0xff);
+         out[pos++] = static_cast<uint8_t>((l >> 8) & 0xff);
+@@ -603,6 +605,80 @@
+     IOExternalMethodArguments uKbOk{wInA, 2, nullptr, 0, plain, sizeof plain, nullptr, 0, kbBlob, wKb.structureOutputSize};
+     assert(c->externalMethod(11, &uKbOk) == kIOReturnSuccess && uKbOk.structureOutputSize == 32);
+     assert(memcmp(plain, key, 32) == 0);
++
++    // Simulate a cold boot of an existing v1 bag, not a freshly provisioned or already unlocked bag.
++    uint8_t before[2][4096];
++    for (unsigned i = 0; i < 2; ++i) memcpy(before[i], test_get_slot(i), sizeof before[i]);
++    assert(native_aks_keybag_load_slots(before[0], before[1]) == 0);
++    auto state = [&](bool wantLocked, uint32_t wantFailures) {
++        native_aks_query_keybag_state(&hasPw, &locked, &fails, &blocked);
++        assert(hasPw && locked == wantLocked && fails == wantFailures && !blocked);
++    };
++    auto login = [&](const void *ptr, uint64_t len, uint64_t acm = 0) {
++        uint64_t req[] = {devBag[0], reinterpret_cast<uintptr_t>(ptr), len, acm};
++        IOExternalMethodArguments a{req, 4, nullptr, 0, nullptr, 0};
++        return c->externalMethod(9, &a);
++    };
++    state(true, 0);
++    uint64_t outFlags = 0;
++    IOExternalMethodArguments flags{devBag, 1, &outFlags, 1, nullptr, 0};
++    assert(c->externalMethod(7, &flags) == 0 && (outFlags & 5) == 1);
++    assert(login(nullptr, 0) == (IOReturn)0xe00002e2);
++    // Both calls use the current macOS ABI, not the inline unlock fixture.
++    uint8_t req[128] = {};
++    const size_t bytes = packVerifyItem(req, pw, sizeof pw - 1);
++    auto verify = [&](const uint8_t *p, size_t n, uint64_t context = 0) {
++        uint64_t in[] = {devBag[0], 0, reinterpret_cast<uintptr_t>(p), n, context};
++        IOExternalMethodArguments a{in, 5, nullptr, 0, nullptr, 0};
++        return c->externalMethod(42, &a);
++    };
++    const IOReturn verified = verify(req, bytes);
++    const IOReturn opened = login(pw, sizeof pw - 1);
++    fprintf(stderr, "cold boot, synthetic v1: verify=0x%x scalar-unlock=0x%x\n",
++            static_cast<unsigned>(verified), static_cast<unsigned>(opened));
++    assert(verified == 0 && opened == 0);
++    state(false, 0);
++    assert(c->externalMethod(7, &flags) == 0 && (outFlags & 5) == 4);
++    assert(c->externalMethod(11, &uKbOk) == 0 && memcmp(plain, key, sizeof key) == 0);
++    for (unsigned i = 0; i < 2; ++i) assert(!memcmp(test_get_slot(i), before[i], sizeof before[i]));
++
++    assert(c->externalMethod(8, &lk) == 0);
++    state(true, 0);
++    assert(login(nullptr, 1) == kIOReturnBadArgument);
++    assert(login(pw, 0) == kIOReturnBadArgument);
++    assert(login(pw, 257) == kIOReturnBadArgument);
++    assert(login(pw, UINT64_MAX) == kIOReturnBadArgument);
++    assert(login(pw, sizeof pw - 1, 1) == (IOReturn)0xe00002c7);
++    test_set_fail_copyin(true);
++    assert(login(pw, sizeof pw - 1) == kIOReturnBadArgument);
++    test_set_fail_copyin(false);
++    assert(verify(req, bytes - 1) == kIOReturnBadArgument);
++    assert(verify(req, bytes + 1) == kIOReturnBadArgument);
++    req[0] = 3;
++    assert(verify(req, bytes) == kIOReturnBadArgument);
++    req[0] = 2;
++    req[bytes - 1] = 0xff;
++    assert(verify(req, bytes) == kIOReturnBadArgument);
++    req[bytes - 1] = 0;
++    assert(verify(req, bytes, 1) == (IOReturn)0xe00002c7); // no accompanying ACM context
++    req[0] = 1;
++    assert(verify(req, bytes - 4) == 0);
++    req[0] = 2;
++    uint8_t invalid[12] = {1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff};
++    assert(verify(invalid, sizeof invalid) == kIOReturnBadArgument);
++    uint8_t tmp[128] = {};
++    const size_t withContext = packVerifyItem(tmp, pw, sizeof pw - 1, "ctx", 3);
++    assert(verify(tmp, withContext, 1) == 0);
++    state(true, 0);
++    assert(verify(req, bytes) == 0); // verification alone must not unlock
++    state(true, 0);
++    assert(c->externalMethod(11, &uKbLocked) == (IOReturn)0xe00002e2);
++    assert(login("different", 9) == (IOReturn)0xe00002ce);
++    state(true, 1);
++    assert(login(pw, sizeof pw - 1) == 0);
++    state(false, 0);
++    assert(c->externalMethod(11, &uKbOk) == 0 && memcmp(plain, key, sizeof key) == 0);
++    puts("PASS: cold v1 scalar login, retained slots and item, counted verification, malformed inputs, relock");
+
+     // Verify passcode hook + sel=42 (macOS 27.3 ABI: 5 scalar inputs, packed user buffer in in[2]/in[3]).
+     assert(native_aks_verify_passcode_kernel(pw, sizeof pw - 1) == 0);
