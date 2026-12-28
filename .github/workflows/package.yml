@@ -1,5 +1,5 @@
 name: package-dualboot
-run-name: "sheng main 68e4e530 / 12GB dual boot / temporary trial"
+run-name: "sheng main 68e4e530 / 12GB dual boot / ${{ inputs.mac_host }} / temporary trial"
 # main@68e4e530 existing-installation build only. Never create, save or export a raw seed.
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
       mac_host:
         description: Build host only; always target arm64e
         type: choice
-        options: ["macos-26", "macos-26-intel"]
+        options: ["macos-26", "macos-15"]
         default: "macos-26"
       os:
         description: Existing OS
@@ -66,9 +66,10 @@ jobs:
 
   package:
     needs: checks
-    runs-on: ${{ inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: ${{ inputs.mac_host == 'macos-15' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 120
     env:
+      BUILD_HOST: ${{ inputs.mac_host }}
       HOMEBREW_NO_AUTO_UPDATE: 1
       WORK_DIR: UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
     steps:
@@ -77,7 +78,8 @@ jobs:
           PROFILE: ${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}-${{ inputs.macos_partition_gib }}-${{ inputs.data_size_gib }}-${{ inputs.init_data }}
         run: |
           test "$PROFILE" = macos-16k-12gb-96-76-false
-          uname -m
+          test "$(uname -m)" = arm64
+          echo "ARM build host: $BUILD_HOST"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -166,18 +168,15 @@ jobs:
 
       - name: select Xcode
         run: |
-          XCODE_DEV=""
-          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
-            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
-          else
-            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
-              XCODE_DEV="$LATEST_26/Contents/Developer"
-            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
-            fi
-          fi
-          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          case "$BUILD_HOST" in
+            macos-26) version=26.6 ;;
+            macos-15) version=26.3 ;;
+            *) echo "Unsupported build host" >&2; exit 1 ;;
+          esac
+          XCODE_DEV="/Applications/Xcode_$version.app/Contents/Developer"
+          test -d "$XCODE_DEV"
+          actual=$(DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version | awk 'NR==1 {print $2}')
+          test "$actual" = "$version"
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
