@@ -1,5 +1,5 @@
 name: package-dualboot
-run-name: "sheng main 68e4e530 / 12GB dual boot / temporary trial"
+run-name: "sheng main 68e4e530 / 12GB dual boot / pinned Intel tools / temporary trial"
 # main@68e4e530 existing-installation build only. Never create, save or export a raw seed.
 on:
   workflow_dispatch:
@@ -7,8 +7,8 @@ on:
       mac_host:
         description: Build host only; always target arm64e
         type: choice
-        options: ["macos-26", "macos-26-intel"]
-        default: "macos-26"
+        options: ["macos-26-intel"]
+        default: "macos-26-intel"
       os:
         description: Existing OS
         type: choice
@@ -66,10 +66,11 @@ jobs:
 
   package:
     needs: checks
-    runs-on: ${{ inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: macos-26-intel
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       WORK_DIR: UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
     steps:
       - name: Validate installation profile
@@ -77,7 +78,8 @@ jobs:
           PROFILE: ${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}-${{ inputs.macos_partition_gib }}-${{ inputs.data_size_gib }}-${{ inputs.init_data }}
         run: |
           test "$PROFILE" = macos-16k-12gb-96-76-false
-          uname -m
+          test "$(uname -m)" = x86_64
+          echo "Intel build host, arm64e target"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -128,6 +130,70 @@ jobs:
         run: |
           python3 tools/patch_unixnu_sheng.py device --partition-gib 96 --data-gib 76 --report "$RUNNER_TEMP/unixnu-patch.json"
           python3 tools/release_profile.py --prepare "$RUNNER_TEMP/unixnu-patch.json"
+      - name: select Xcode
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version | grep -Fx 'Xcode 26.6'
+          xcrun --sdk iphoneos --show-sdk-version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+
+      - name: Check locked host tools before reading the installation cache
+        timeout-minutes: 15
+        run: |
+          echo 'ffad6899f4d74c2bf64f27fa3f66065e4dffd3ce4995d5a8f7025df83ecb4d69  tools/intel-host.lock.json' | shasum -a 256 -c -
+          python3 tools/intel_host.py
+          command -v mcopy >/dev/null || brew install mtools
+
+      - name: tools
+        timeout-minutes: 20
+        run: |
+          # For Apple code keep Xcode clang first. The separate prefix is for bare metal.
+          test -x "$SHENG_HOST_LLVM/clang"
+          LLVM_PREFIX="$(dirname "$SHENG_HOST_LLVM")"
+          LLD_PREFIX="$LLVM_PREFIX"
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "LLD_PREFIX=$LLD_PREFIX" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          clang --version | grep 'Apple clang'
+          make -C . selector LLVM_BIN="$SHENG_HOST_LLVM" AARCH64_CC="$SHENG_HOST_LLVM/clang"
+          echo 'e4900402e0054c6212b857d349def5702448a029d6da224ad3cacda758c42ebb  firmware/selector/build/selector.bin' | shasum -a 256 -c -
+          echo "Verified original dual-boot selector before build"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          # Fail fast, naming the tool, before building.
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
       - name: Derive original cache key
         id: seed-key
         env:
@@ -164,71 +230,6 @@ jobs:
           PY
           shasum -a 256 data.dbr > "$RUNNER_TEMP/check-seed.sha256"
 
-      - name: select Xcode
-        run: |
-          XCODE_DEV=""
-          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
-            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
-          else
-            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
-              XCODE_DEV="$LATEST_26/Contents/Developer"
-            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
-            fi
-          fi
-          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
-          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
-          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
-          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
-
-      - name: tools
-        timeout-minutes: 20
-        run: |
-          brew install age dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
-          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
-          {
-            echo "$HOME/.cargo/bin"
-            echo "$BISON_PREFIX/bin"
-          } >> "$GITHUB_PATH"
-          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
-          mkdir -p "$TOOLCHAIN_DIR"
-          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
-          done
-          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
-          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
-          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
-          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
-
-          RUST_CHANNEL="stable"
-          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
-            PARSED=$(python3 - <<'PY'
-          import tomllib
-          from pathlib import Path
-          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
-          print(tc.get('channel', 'stable'))
-          PY
-            )
-            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
-          fi
-          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
-          rustup default "$RUST_CHANNEL"
-
-          # Fail fast, naming the tool, before building.
-          ok=1
-          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd; do
-            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
-          done
-          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
-          done
-          [ "$ok" = 1 ]
-
       - name: Compile macOS 27.3, 16K, 12 GB with existing Data
         working-directory: device
         env:
@@ -253,7 +254,7 @@ jobs:
             STOCK_BOOT=$(find device/.cache/firmware -name boot.img -print -quit 2>/dev/null || true)
           fi
           [ -f "$STOCK_BOOT" ] || { echo "stock boot.img not found under device/.cache/firmware" >&2; exit 1; }
-          LLVM_BIN="$(brew --prefix llvm)/bin"
+          LLVM_BIN="$SHENG_HOST_LLVM"
           make -C . selector LLVM_BIN="$LLVM_BIN" AARCH64_CC="$LLVM_BIN/clang"
           python3 tools/build_dualboot_images.py \
             --boot-dir "$WORK_DIR/boot" \
