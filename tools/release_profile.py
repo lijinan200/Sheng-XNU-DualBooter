@@ -12,9 +12,12 @@ GEOMETRY = dict(partition_gib=96, data_gib=76, lba_bytes=4096,
                 new_userdata_end_lba=38841087)
 DEVICE = Path("device")
 AKS = Path("UniXNU/drivers/AppleKeyStoreState")
-AKS_PIN = "2051df32d057e101848fee7ed94020df1ddce129"
-BOARD_PIN = "4cc1f37b9bced1ab70f0079b0ad212f45c7523c2"
-PROBES = ("package/KeyStoreProbe.cpp", "package/BootDiagExport.c", "package/AksDiagExport.h")
+AKS_PIN = "25b0619fcd700be9e3d0289c7a6b7404a6f69df5"
+BOARD_PIN = "68e4e530477c6629341bcb4603cd3306bd337d9f"
+CAMERA_PIN = "8d4d13150ff062154538525111593afec412b330"
+UFS_PIN = "d9cdb02ce0f9a601224612cbbc791dc71c101801"
+PROBES = ("package/KeyStoreProbe.cpp", "package/BootDiagExport.c", "package/AksDiagExport.h",
+          "package/CameraProbe.cpp")
 TARGET = '["os_overrides"."macos-27.3-26C5035r"."payload"]'
 INSTALL = {'["payload"."install"]', TARGET[:-1] + '."install"]'}
 
@@ -97,12 +100,29 @@ def is_release_kernel(kernel):
             and not any(marker in kernel for marker in forbidden))
 
 
+def check_ufs_layout(original, actual):
+    from patch_unixnu_sheng import patch_root_layout_text
+    expected = patch_root_layout_text(original)
+    if original == expected or actual != expected:
+        raise ValueError("UFS must select only the existing unixnu partition")
+
+
 def check_sources():
     def rev(repo, ref="HEAD"):
         return subprocess.check_output(["git", "-C", repo, "rev-parse", ref], text=True).strip()
 
     if rev(DEVICE) != BOARD_PIN or rev("UniXNU", "HEAD:drivers/AppleKeyStoreState") != AKS_PIN:
         raise ValueError("unexpected device or AKS gitlink")
+    for name, pin in (("QcomCamera", CAMERA_PIN), ("ShengUfs", UFS_PIN)):
+        rel = "drivers/" + name
+        if rev(DEVICE, "HEAD:" + rel) != pin or rev(DEVICE / rel) != pin:
+            raise ValueError(f"unexpected {name} checkout")
+    subprocess.run(["git", "-C", DEVICE / "drivers/QcomCamera", "diff", "--quiet", "HEAD"], check=True)
+    ufs = DEVICE / "drivers/ShengUfs"
+    original = subprocess.check_output(["git", "-C", ufs, "show", "HEAD:RootLayout.h"], text=True)
+    check_ufs_layout(original, (ufs / "RootLayout.h").read_text())
+    print("Unmodified QcomCamera", CAMERA_PIN)
+    print("Verified unixnu root layout", UFS_PIN)
     subprocess.run(["git", "-C", DEVICE, "diff", "--quiet", "HEAD", "--",
                     "configs/companion-pins.toml", *PROBES], check=True)
     pins = tomllib.loads((DEVICE / "configs/companion-pins.toml").read_text())["companion"]
@@ -114,9 +134,9 @@ def check_sources():
         raise ValueError("wrong AKS checkout")
     subprocess.run(["git", "-C", AKS, "diff", "--quiet", "HEAD"], check=True)
     actual = hashlib.sha256((AKS / "NativeKeyStoreEvents.cpp").read_bytes()).hexdigest()
-    if actual != "df9270e7ebd486f9648e578027edcf4dabf1eeb13bdc867c0d4b27e7da545ca2":
+    if actual != "c12a09fbfa8cb34f2af70c9bd7f648bf8a3a43b6a253f8b58de3a117f6f13c24":
         raise ValueError("unexpected AppleKeyStoreState source")
-    print("UniXNU-sheng v1.0.2", BOARD_PIN)
+    print("UniXNU-sheng main@68e4e530", BOARD_PIN)
     print("Unmodified AppleKeyStoreState and board probes", AKS_PIN)
 
 

@@ -134,7 +134,7 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         self.assertIn("macos_partition_gib:", text)
         self.assertIn('default: "96"', text)
         self.assertIn("repository: UniXNU/UniXNU-sheng", text)
-        self.assertIn("ref: 4cc1f37b9bced1ab70f0079b0ad212f45c7523c2", text)
+        self.assertIn("ref: 68e4e530477c6629341bcb4603cd3306bd337d9f", text)
         self.assertNotIn("ref: main", text)
         self.assertIn("configs/companion-pins.toml", text)
         self.assertIn("tools/patch_unixnu_sheng.py device --partition-gib 96 --data-gib 76", text)
@@ -150,7 +150,7 @@ class WorkflowAndScriptChecks(unittest.TestCase):
         self.assertIn('test "$PROFILE" = macos-16k-12gb-96-76-false', text)
         self.assertNotIn("actions/cache/save", text)
         self.assertEqual(text.count("uses: actions/upload-artifact"), 1)
-        self.assertIn("path: release-v102.zip.age", text)
+        self.assertIn("path: sheng-main-68e4e530.zip.age", text)
         self.assertIn("porting-inputs/boot.img", text)
 
     def test_local_scripts_exist_and_reference_tools(self) -> None:

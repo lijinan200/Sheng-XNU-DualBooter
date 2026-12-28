@@ -40,6 +40,16 @@ action = "shutdown"
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_only_expected_root_partition_change(self):
+        baseline = 'static const char wanted[] = "userdata";\n'
+        patched = baseline.replace('"userdata"', '"unixnu"')
+        release.check_ufs_layout(baseline, patched)
+        for wrong in (baseline, patched + "extra\n", patched.replace("unixnu", "system")):
+            with self.assertRaises(ValueError):
+                release.check_ufs_layout(baseline, wrong)
+        with self.assertRaises(ValueError):
+            release.check_ufs_layout(patched, patched)
+
     def test_upgrade(self):
         result = release.profile(BOARD)
         self.assertNotIn("data-reset", result)
