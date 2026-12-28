@@ -1,6 +1,12 @@
 # Sheng-XNU-DualBooter
 [English](README.md)
 
+> **此分支仅用于已有双系统。** 基于 UniXNU-sheng v1.0.2 源码及原版
+> AppleKeyStoreState 构建，保留 96/76 GiB 布局、12 GB、16K、30 秒菜单和
+> `cam=1`。这是双系统适配构建，并非上游预编译镜像。工作流只复用精确匹配的
+> 现有安装种子，移除初始化入口，产物仅加密归档。临时测试前需与原引导做离线比对。
+> 下文为原项目首装说明，不适用于本次升级：不要重新分区、刷写根镜像或初始化 Data。
+
 Xiaomi Pad 6S Pro（`sheng`，SM8550）澎湃OS + UniXNU 双启动引导器。
 
 ![Sheng-XNU-DualBooter 启动菜单预览（选中 HyperOS）](preview.jpg)

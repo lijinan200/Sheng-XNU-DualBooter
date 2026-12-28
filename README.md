@@ -1,6 +1,14 @@
 # Sheng-XNU-DualBooter
 [中文](README_zh.md)
 
+> **Existing installation only.** This branch packages upstream UniXNU-sheng
+> v1.0.2 with the original AppleKeyStoreState, the existing dual-boot layout
+> (96/76 GiB, 12 GB, 16K), a 30 s menu and `cam=1`. This is not an upstream
+> prebuilt image. The workflow requires an exact seed cache hit, removes
+> installation entries and publishes only an encrypted archive. Verify it
+> against the working boot image before a temporary trial. Skip the upstream
+> first-install instructions below: no partitioning, root flashing or Data reset.
+
 HyperOS + UniXNU dual-boot boot selector for Xiaomi Pad 6S Pro (`sheng`, SM8550).
 
 ![Sheng-XNU-DualBooter boot menu preview (HyperOS selected)](preview.jpg)
