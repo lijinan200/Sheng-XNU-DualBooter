@@ -1,13 +1,13 @@
 name: package-dualboot
-run-name: "sheng main 68e4e530 / 12GB dual boot / temporary trial"
-# main@68e4e530 existing-installation build only. Never create, save or export a raw seed.
+run-name: "sheng v1.1.0 / 12GB dual boot / temporary trial"
+# v1.1.0@f9d82c2b existing-installation build only. Never create, save or export a raw seed.
 on:
   workflow_dispatch:
     inputs:
       mac_host:
         description: Build host only; always target arm64e
         type: choice
-        options: ["macos-26", "macos-26-intel"]
+        options: ["macos-26"]
         default: "macos-26"
       os:
         description: Existing OS
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU-sheng
-          ref: 68e4e530477c6629341bcb4603cd3306bd337d9f
+          ref: f9d82c2b3be6e389939aa3fb9094ac328827cbf7
           path: device
           persist-credentials: false
       - name: Test unmodified board, boot packer and upgrade guards
@@ -66,7 +66,7 @@ jobs:
 
   package:
     needs: checks
-    runs-on: ${{ inputs.mac_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -77,15 +77,16 @@ jobs:
           PROFILE: ${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}-${{ inputs.macos_partition_gib }}-${{ inputs.data_size_gib }}-${{ inputs.init_data }}
         run: |
           test "$PROFILE" = macos-16k-12gb-96-76-false
-          uname -m
+          test "$(uname -m)" = arm64
+          echo "ARM Mac host for v1.1.0"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check out UniXNU-sheng main@68e4e530
+      - name: Check out UniXNU-sheng v1.1.0@f9d82c2b
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU-sheng
-          ref: 68e4e530477c6629341bcb4603cd3306bd337d9f
+          ref: f9d82c2b3be6e389939aa3fb9094ac328827cbf7
           path: device
           submodules: recursive
           persist-credentials: false
@@ -262,16 +263,16 @@ jobs:
             --output-dir dualboot-images \
             --patch-report "$PATCH_REPORT"
 
-      - name: Encrypt only the main@68e4e530 dual-boot build for local validation
+      - name: Encrypt only the v1.1.0@f9d82c2b dual-boot build for local validation
         run: |
           test -s dualboot-images/boot-dualboot-12gb.img
-          (cd dualboot-images && shasum -a 256 -c SHA256SUMS && zip -q "$RUNNER_TEMP/sheng-main-68e4e530.zip" boot-dualboot-12gb.img SHA256SUMS unixnu-patch.json dualboot-build.json boot-dualboot-12gb.json)
-          age -R .github/release-recipient.txt -o sheng-main-68e4e530.zip.age "$RUNNER_TEMP/sheng-main-68e4e530.zip"
+          (cd dualboot-images && shasum -a 256 -c SHA256SUMS && zip -q "$RUNNER_TEMP/sheng-v1.1.0.zip" boot-dualboot-12gb.img SHA256SUMS unixnu-patch.json dualboot-build.json boot-dualboot-12gb.json)
+          age -R .github/release-recipient.txt -o sheng-v1.1.0.zip.age "$RUNNER_TEMP/sheng-v1.1.0.zip"
       - name: Encrypted dual-boot artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dualboot-images-macos-16k-12gb-main-68e4e530
+          name: dualboot-images-macos-16k-12gb-v1.1.0
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-          path: sheng-main-68e4e530.zip.age
+          path: sheng-v1.1.0.zip.age

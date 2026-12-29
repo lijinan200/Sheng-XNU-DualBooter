@@ -13,8 +13,9 @@ GEOMETRY = dict(partition_gib=96, data_gib=76, lba_bytes=4096,
 DEVICE = Path("device")
 AKS = Path("UniXNU/drivers/AppleKeyStoreState")
 AKS_PIN = "25b0619fcd700be9e3d0289c7a6b7404a6f69df5"
-BOARD_PIN = "68e4e530477c6629341bcb4603cd3306bd337d9f"
+BOARD_PIN = "f9d82c2b3be6e389939aa3fb9094ac328827cbf7"
 CAMERA_PIN = "8d4d13150ff062154538525111593afec412b330"
+TOUCH_ID_PIN = "efd6177d0dc3057c9be8e8e601cdad8f61c10648"
 UFS_PIN = "d9cdb02ce0f9a601224612cbbc791dc71c101801"
 PROBES = ("package/KeyStoreProbe.cpp", "package/BootDiagExport.c", "package/AksDiagExport.h",
           "package/CameraProbe.cpp")
@@ -113,7 +114,7 @@ def check_sources():
 
     if rev(DEVICE) != BOARD_PIN or rev("UniXNU", "HEAD:drivers/AppleKeyStoreState") != AKS_PIN:
         raise ValueError("unexpected device or AKS gitlink")
-    for name, pin in (("QcomCamera", CAMERA_PIN), ("ShengUfs", UFS_PIN)):
+    for name, pin in (("QcomCamera", CAMERA_PIN), ("ShengUfs", UFS_PIN), ("NativeTouchID", TOUCH_ID_PIN)):
         rel = "drivers/" + name
         if rev(DEVICE, "HEAD:" + rel) != pin or rev(DEVICE / rel) != pin:
             raise ValueError(f"unexpected {name} checkout")
@@ -121,6 +122,8 @@ def check_sources():
     ufs = DEVICE / "drivers/ShengUfs"
     original = subprocess.check_output(["git", "-C", ufs, "show", "HEAD:RootLayout.h"], text=True)
     check_ufs_layout(original, (ufs / "RootLayout.h").read_text())
+    subprocess.run(["git", "-C", DEVICE / "drivers/NativeTouchID", "diff", "--quiet", "HEAD"], check=True)
+    print("Unmodified NativeTouchID", TOUCH_ID_PIN)
     print("Unmodified QcomCamera", CAMERA_PIN)
     print("Verified unixnu root layout", UFS_PIN)
     subprocess.run(["git", "-C", DEVICE, "diff", "--quiet", "HEAD", "--",
@@ -136,7 +139,7 @@ def check_sources():
     actual = hashlib.sha256((AKS / "NativeKeyStoreEvents.cpp").read_bytes()).hexdigest()
     if actual != "c12a09fbfa8cb34f2af70c9bd7f648bf8a3a43b6a253f8b58de3a117f6f13c24":
         raise ValueError("unexpected AppleKeyStoreState source")
-    print("UniXNU-sheng main@68e4e530", BOARD_PIN)
+    print("UniXNU-sheng v1.1.0@f9d82c2b", BOARD_PIN)
     print("Unmodified AppleKeyStoreState and board probes", AKS_PIN)
 
 
